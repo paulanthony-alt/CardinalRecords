@@ -1057,14 +1057,57 @@ function contractDetailView(id) {
     </div>`;
 }
 
+// ---------- bands ----------
+const bands = () => S.state?.bands || [];
+const bandsOf = (uid) => bands().filter((b) => b.members.includes(uid));
+const bandChips = (uid, { link = false } = {}) => bandsOf(uid).map((b) => (link
+  ? `<button type="button" class="band-chip" data-act="band-filter" data-id="${b.id}">${icon('music')}${esc(b.name)}</button>`
+  : `<span class="band-chip">${icon('music')}${esc(b.name)}</span>`)).join('');
+
+function bandCard(b) {
+  const can = isOwner() && S.state.game.status !== 'archived';
+  return `<div class="band ${Number(S.ui.bandFilter) === b.id ? 'sel' : ''}"><div class="band-head"><span class="band-ic">${icon('music')}</span><div style="min-width:0;flex:1"><b>${esc(b.name)}</b>${b.note ? `<small>${esc(b.note)}</small>` : ''}</div>
+      <span class="more">${plural(b.members.length, 'artist')}</span></div>
+    <div class="band-members">${b.members.map((u) => `<a href="#/artist/${u}" class="bm">${nameLine(u)}</a>`).join('') || '<span class="dim">No artists</span>'}</div>
+    <div class="band-acts"><button class="btn sm" data-act="band-filter" data-toggle="1" data-id="${b.id}">${Number(S.ui.bandFilter) === b.id ? 'Show everyone' : 'Show on roster'}</button>
+      ${can ? `<button class="btn sm" data-act="band-edit" data-id="${b.id}">${icon('edit')}Edit</button><button class="btn sm ghost" data-act="band-delete" data-id="${b.id}" aria-label="Delete ${esc(b.name)}">${icon('trash')}</button>` : ''}</div></div>`;
+}
+
+/** Owners: make a band or change one: its name, a short description, and who's in it. */
+function bandModal(b = null) {
+  const people = S.state.roster.filter((p) => p.active || b?.members.includes(p.id)).sort((x, y) => x.displayName.localeCompare(y.displayName));
+  modal(`${modalHead(b ? `Edit band: ${esc(b.name)}` : 'New band', 'Group artists who work together. Everyone sees the band on the Roster and on each artist\'s page. An artist can be in more than one band.')}
+    <form data-form="band" id="band-form">${b ? `<input type="hidden" name="id" value="${b.id}" />` : ''}
+      <div class="row">
+        <label class="field"><span>Band name</span><input name="name" required minlength="2" maxlength="40" value="${esc(b?.name || '')}" placeholder="The Cardinals" /></label>
+        <label class="field"><span>Description (optional)</span><input name="note" maxlength="140" value="${esc(b?.note || '')}" placeholder="Indie rock · 3rd period" /></label>
+      </div>
+      <div class="field"><span>Artists in the band <b id="band-count" class="dim">(${b?.members.length || 0} picked)</b></span>
+        <input type="search" class="band-search" data-band-search="1" placeholder="Find an artist…" aria-label="Find an artist" />
+        <div class="pick-list band-pick">${people.map((p) => { const other = bandsOf(p.id).filter((x) => x.id !== b?.id); return `<label class="check" data-name="${esc(p.displayName.toLowerCase())}"><input type="checkbox" name="m" value="${p.id}" ${b?.members.includes(p.id) ? 'checked' : ''} data-change="band-count" /> ${esc(p.displayName)}${p.roleTitle ? ` <span class="dim">· ${esc(p.roleTitle)}</span>` : ''}${other.length ? ` <span class="dim">(in ${other.map((x) => esc(x.name)).join(', ')})</span>` : ''}${p.active ? '' : ' <span class="dim">(inactive)</span>'}</label>`; }).join('') || '<span class="muted">No artists on the roster yet.</span>'}</div></div>
+      ${b ? '' : '<label class="check"><input type="checkbox" name="announce" value="1" checked /> Announce the band in the lobby</label>'}
+      <div class="modal-foot"><button type="button" class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary">${icon(b ? 'check' : 'plus')}${b ? 'Save band' : 'Create band'}</button></div></form>`, { wide: true });
+}
+
 function rosterView() {
-  const r = S.state.roster.filter((p) => p.active || isOwner());
-  return `${pageHead('The Label', 'Roster', `${plural(activeRoster().length, 'artist')} signed to ${esc(game().name)}.`, isOwner() ? `<button class="btn primary" data-act="console-tab" data-tab="roster">${icon('plus')}Sign an artist</button>` : '')}
+  const all = S.state.roster.filter((p) => p.active || isOwner());
+  const bl = bands();
+  const f = S.ui.bandFilter;
+  const sel = bl.find((b) => b.id === Number(f));
+  const r = f === 'none' ? all.filter((p) => !bandsOf(p.id).length) : sel ? all.filter((p) => sel.members.includes(p.id)) : all;
+  const canBand = isOwner() && S.state.game.status !== 'archived';
+  const noBand = all.filter((p) => p.active && !bandsOf(p.id).length).length;
+  return `${pageHead('The Label', 'Roster', `${plural(activeRoster().length, 'artist')} signed to ${esc(game().name)}${bl.length ? ` · ${plural(bl.length, 'band')}` : ''}.`,
+    isOwner() ? `${canBand ? `<button class="btn" data-act="band-new">${icon('music')}New band</button>` : ''}<button class="btn primary" data-act="console-tab" data-tab="roster">${icon('plus')}Sign an artist</button>` : '')}
+    ${bl.length || canBand ? `<div class="card bands-card"><div class="card-head"><h3>${icon('music')}Bands</h3><span class="more">${plural(bl.length, 'band')}${isOwner() && noBand && bl.length ? ` · ${noBand} not in a band` : ''}</span></div>
+      ${bl.length ? `<div class="bands">${bl.map(bandCard).join('')}</div>` : `<p class="muted">Artists working together in a group? Click <b>New band</b>, name it, and pick who's in it.</p>`}</div>` : ''}
+    ${bl.length ? `<div class="tabs band-tabs"><button class="${!f ? 'on' : ''}" data-act="band-filter" data-id="">Everyone<span class="count">${all.length}</span></button>${bl.map((b) => `<button class="${sel?.id === b.id ? 'on' : ''}" data-act="band-filter" data-id="${b.id}">${esc(b.name)}<span class="count">${b.members.length}</span></button>`).join('')}<button class="${f === 'none' ? 'on' : ''}" data-act="band-filter" data-id="none">Not in a band<span class="count">${all.filter((p) => !bandsOf(p.id).length).length}</span></button></div>` : ''}
     ${r.length ? `<div class="grid-cards">${r.map((p) => `<a class="artist ${p.active ? '' : 'off'}" href="#/artist/${p.id}">
       <div class="top">${avatar(p, 'lg')}<div style="min-width:0"><b>${esc(p.displayName)}</b><small>${esc(p.roleTitle || 'Artist')}</small></div><span class="lvl-pill">LVL ${p.progress.level}</span></div>
+      ${bandsOf(p.id).length ? `<div class="band-chips">${bandChips(p.id)}</div>` : ''}
       ${badgesHtml(p.badges.slice(0, 3))}
       <div class="mini-stats"><div><small>Net worth</small><b class="gold">${money(p.stats.netWorth)}</b></div><div><small>Deals</small><b>${p.stats.dealsSold + p.stats.dealsBought}</b></div><div><small>Rating</small><b>${p.stats.rating ? p.stats.rating + '★' : '—'}</b></div></div>
-    </a>`).join('')}</div>` : empty('users', 'No artists yet', isOwner() ? 'Sign artists from Admin → Roster & PINs.' : '')}`;
+    </a>`).join('')}</div>` : f ? '<p class="muted">Nobody here.</p>' : empty('users', 'No artists yet', isOwner() ? 'Sign artists from Admin → Roster & PINs.' : '')}`;
 }
 
 function artistView(id) {
@@ -1080,6 +1123,7 @@ function artistView(id) {
     <div class="card"><div class="profile-hero">${avatar(p, 'xl')}<div style="flex:1;min-width:0">
       <div class="kicker" style="font-size:11.5px;font-weight:700;letter-spacing:.16em;color:var(--red);text-transform:uppercase">Level ${p.progress.level} · ${esc(p.progress.title)}</div>
       <h1>${esc(p.displayName)}</h1><div class="muted">${esc(p.roleTitle || 'Artist')} · @${esc(p.username)}${online(p) ? ' · <span class="green">Online</span>' : ''}</div>
+      ${bandsOf(p.id).length ? `<div class="band-chips">${bandsOf(p.id).map((b) => `<button type="button" class="band-chip" data-act="band-filter" data-id="${b.id}" title="${esc(b.members.map((u) => nameOf(u)).join(', '))}">${icon('music')}${esc(b.name)}</button>`).join('')}</div>` : ''}
       ${p.bio ? `<div class="bio">${esc(p.bio)}</div>` : ''}${badgesHtml(p.badges)}</div>
       <div class="hero-actions">${p.profileUrl ? profileLink(p, 'btn') : ''}${isOwner() ? `<button class="btn" data-act="report" data-id="${p.id}">${icon('download')}Grading report</button>` : ''}${canHire ? `<button class="btn primary" data-act="hire" data-seller="${p.id}">${icon('dollar')}Hire ${esc(p.displayName)}</button>` : ''}</div></div></div>
     <div class="stats">
@@ -1370,7 +1414,7 @@ function adminView(tab) {
         ${r.length ? `<button class="btn sm" data-act="report">${icon('download')}Grading report (PDF)</button>` : ''}</span>
         <button class="btn sm ${r.some((p) => !p.claimed && p.active) ? '' : 'ghost more'}" data-act="reveal-all" style="margin-left:6px">${icon(S.ui.reveal.size ? 'eyeOff' : 'eye')}${S.ui.reveal.size ? 'Hide' : 'Show'} all PINs</button></div>
         ${r.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>Artist</th><th>Username</th><th>PIN</th><th>Last seen</th><th class="r">Cash</th><th class="r">Actions</th></tr></thead><tbody>
-        ${r.map((p) => `<tr class="${p.active ? '' : 'off'}"><td>${nameLine(p.id)}<div class="dim" style="font-size:12px;margin-left:32px">${esc(p.roleTitle)}</div></td>
+        ${r.map((p) => `<tr class="${p.active ? '' : 'off'}"><td>${nameLine(p.id)}<div class="dim" style="font-size:12px;margin-left:32px">${esc(p.roleTitle)}${bandsOf(p.id).length ? ` · ${bandsOf(p.id).map((b) => esc(b.name)).join(', ')}` : ''}</div></td>
           <td class="mono">@${esc(p.username)}</td>
           <td>${p.claimed ? `<span class="pin-cell">${S.ui.reveal.has(p.id) ? esc(p.pin) : '••••'}<button class="btn ghost icon sm" data-act="reveal" data-id="${p.id}" aria-label="Toggle PIN">${icon(S.ui.reveal.has(p.id) ? 'eyeOff' : 'eye')}</button></span>` : `<span class="tag" style="background:var(--brass)">Unclaimed</span>${p.claimCode ? ` <span class="code-chip mono" title="Sign-up code">${esc(fmtCode(p.claimCode))}</span>` : ''}`}</td>
           <td class="dim nowrap">${p.lastSeen ? ago(p.lastSeen) : 'Never'}</td><td class="r num ${p.stats.balance < 0 ? 'red' : 'gold'}">${money(p.stats.balance)}</td>
@@ -2363,6 +2407,19 @@ const ACTIONS = {
   // 2. job board
   'request-new': () => hireModal({ request: true }),
   'label-job-new': () => labelJobModal(),
+  'band-new': () => bandModal(),
+  'band-edit': (el) => bandModal(bands().find((b) => b.id === Number(el.dataset.id))),
+  'band-delete': (el) => {
+    const b = bands().find((x) => x.id === Number(el.dataset.id));
+    confirmModal(`Delete the band "${esc(b.name)}"?`, 'Only the group goes. The artists, their deals and their music stay.', 'Delete band', 'danger',
+      () => act(() => api('DELETE', `/api/bands/${b.id}`), 'Band deleted').then(() => { if (Number(S.ui.bandFilter) === b.id) { S.ui.bandFilter = ''; render(); } }));
+  },
+  'band-filter': (el, e) => {
+    e?.preventDefault?.();
+    const id = el.dataset.id;
+    S.ui.bandFilter = el.dataset.toggle && String(S.ui.bandFilter) === id ? '' : id;
+    if (!location.hash.startsWith('#/roster')) location.hash = '#/roster'; else render();
+  },
   remind: (el) => act(async () => {
     const r = await api('POST', `/api/games/${S.gameId}/reminders`, { contractIds: el.dataset.ids.split(',').map(Number) });
     if (!r.sent.length) throw new Error(r.skipped[0]?.why || 'Nothing to send');
@@ -2690,6 +2747,11 @@ const FORMS = {
   },
   charge: (d, f) => chargeItem(d, f, 'Charged'),
   payout: (d, f) => chargeItem(d, f, 'Paid'),
+  band: async (d, f) => {
+    const body = { name: d.name, note: d.note || '', memberIds: [...f.querySelectorAll('input[name=m]:checked')].map((x) => Number(x.value)) };
+    if (!d.id) body.announce = !!d.announce;
+    if (await act(() => (d.id ? api('PATCH', `/api/bands/${d.id}`, body) : api('POST', `/api/games/${S.gameId}/bands`, body)), d.id ? 'Band saved' : 'Band created')) closeModal();
+  },
   'remind-all': async (d) => {
     const r = await act(() => api('POST', `/api/games/${S.gameId}/reminders`, { contractIds: d.ids.split(',').map(Number), note: d.note || '' }));
     if (r) { closeModal(); toast(`${plural(r.sent.length, 'reminder')} sent${r.skipped.length ? ` · ${r.skipped.length} skipped (reminded in the last hour)` : ''}`, 'ok'); }
@@ -2843,6 +2905,8 @@ document.addEventListener('change', async (e) => {
     $('#ri-per').hidden = f.type.value !== 'per';
     $('#ri-amt-label').textContent = f.type.value === 'min' ? 'Minimum ($)' : 'Amount ($)';
     f.querySelector('input[name=name]').placeholder = sec === 'jobs' ? 'Video editor' : sec === 'fines' ? 'Lost studio equipment' : 'Concert stage crew';
+  } else if (k === 'band-count') {
+    const c = $('#band-count'); if (c) c.textContent = `(${document.querySelectorAll('#band-form input[name=m]:checked').length} picked)`;
   } else if (k === 'cal-kind') {
     const t = $('#cal-time'); if (t) t.hidden = el.value === 'noschool';
   } else if (k === 'label-job-calc') {
@@ -2870,6 +2934,11 @@ document.addEventListener('toggle', (e) => {
 }, true);
 
 document.addEventListener('input', (e) => {
+  if (e.target.dataset.bandSearch) {
+    const q = e.target.value.trim().toLowerCase();
+    for (const l of document.querySelectorAll('#band-form .band-pick label')) l.hidden = q && !l.dataset.name.includes(q);
+    return;
+  }
   if (e.target.dataset.inputCalc && e.target.closest('#label-job-form')) return labelJobCalc();
   if (e.target.dataset.inputCalc) hireCalc();
 });

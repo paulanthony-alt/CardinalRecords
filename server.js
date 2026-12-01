@@ -585,6 +585,12 @@ app.get('/api/games/:gameId/state', auth, async (req, res) => {
     // Reminders: owners see every one sent (to show when a deal was last nudged); artists see their own.
     reminders: (e.reminders || []).filter((x) => isOwner || x.user_id === me.id)
       .map((x) => ({ id: x.id, userId: x.user_id, contractId: x.contract_id, message: x.message, by: x.created_by, at: x.created_at, seenAt: x.seen_at })),
+    // Bands: everyone sees the groups and who's in them (artists still on this roster).
+    bands: (() => {
+      const onRoster = new Set(e.stats.map((r) => r.player.id));
+      return (e.bands || []).map((b) => ({ id: b.id, name: b.name, note: b.note, createdAt: b.created_at,
+        members: (e.bandMembers || []).filter((m) => m.band_id === b.id && onRoster.has(m.user_id)).map((m) => m.user_id) }));
+    })(),
     // Calendar: dates the Record Owners added, for everyone in the season.
     calendar: (e.calendar || []).map((x) => ({ id: x.id, title: x.title, kind: x.kind, day: x.day, endDay: x.end_day, time: x.time, details: x.details, createdAt: x.created_at })),
     challenges: (e.challenges || []).map((c) => {
@@ -1205,6 +1211,70 @@ app.post('/api/contracts/:contractId/action', auth, async (req, res) => {
   res.json({ id: await G.contractAction(req.user, Number(req.params.contractId), req.body) });
 });
 
+// ---------- bands ----------
+// Record Owners group artists into bands and name them. Everyone sees the bands on the Roster.
+const MAX_BANDS = 40; const MAX_BAND_SIZE = 30;
+async function bandInput(game, b, cur = null) {
+  const name = str(b.name ?? cur?.name, 'Band name', { min: 2, max: 40 });
+  const note = str(b.note ?? cur?.note, 'Description', { max: 140 });
+  const dup = await db.get('SELECT id FROM bands WHERE game_id = ? AND lower(name) = lower(?) AND id <> ?', game.id, name, cur?.id || 0);
+  if (dup) fail(`There's already a band called "${name}"`);
+  let members = null;
+  if (b.memberIds != null) {
+    if (!Array.isArray(b.memberIds)) fail('Pick the artists in the band');
+    members = [...new Set(b.memberIds.map((x) => int(x, 'Artist')))];
+    if (!members.length) fail('Pick at least one artist for the band');
+    if (members.length > MAX_BAND_SIZE) fail(`A band can have up to ${MAX_BAND_SIZE} artists`);
+    const ok = await db.all(`SELECT id FROM users WHERE role = 'player' AND game_id = ? AND id IN (${members.map(() => '?').join(',')})`, game.id, ...members);
+    if (ok.length !== members.length) fail('Every artist in the band has to be on this roster');
+  } else if (!cur) fail('Pick the artists in the band');
+  return { name, note, members };
+}
+async function bandFor(req) {
+  const b = await db.get('SELECT * FROM bands WHERE id = ?', int(req.params.bandId, 'Band'));
+  if (!b) fail('That band is gone', 404);
+  const game = await G.getGame(b.game_id);
+  if (['archived', 'offloaded'].includes(game.status)) fail('This season is archived');
+  return { b, game };
+}
+const setMembers = async (bandId, members) => {
+  await db.run('DELETE FROM band_members WHERE band_id = ?', bandId);
+  for (const u of members) await db.run('INSERT INTO band_members (band_id, user_id) VALUES (?, ?)', bandId, u);
+};
+const namesOf = async (ids) => (await db.all(`SELECT display_name FROM users WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY lower(display_name)`, ...ids)).map((u) => u.display_name);
+
+app.post('/api/games/:gameId/bands', auth, ownerOnly, async (req, res) => {
+  const game = await gameFor(req);
+  if (game.status === 'archived') fail('This season is archived');
+  if ((await db.get('SELECT COUNT(*) AS n FROM bands WHERE game_id = ?', game.id)).n >= MAX_BANDS) fail(`Up to ${MAX_BANDS} bands per season`);
+  const v = await bandInput(game, req.body || {});
+  const id = await tx(async () => {
+    const now = Date.now();
+    const { id } = await db.run('INSERT INTO bands (game_id, name, note, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id', game.id, v.name, v.note, req.user.id, now, now);
+    await setMembers(id, v.members);
+    return id;
+  });
+  if (req.body?.announce !== false) await G.post(game.id, 'join', req.user.id, `New band: ${v.name}, with ${(await namesOf(v.members)).join(', ')}.`.slice(0, 1000));
+  res.json({ id });
+});
+
+app.patch('/api/bands/:bandId', auth, ownerOnly, async (req, res) => {
+  const { b, game } = await bandFor(req);
+  const v = await bandInput(game, req.body || {}, b);
+  await tx(async () => {
+    await db.run('UPDATE bands SET name = ?, note = ?, updated_at = ? WHERE id = ?', v.name, v.note, Date.now(), b.id);
+    if (v.members) await setMembers(b.id, v.members);
+  });
+  res.json({ ok: true });
+});
+
+// Deleting a band only removes the group; the artists and everything they did stay.
+app.delete('/api/bands/:bandId', auth, ownerOnly, async (req, res) => {
+  const { b } = await bandFor(req);
+  await db.run('DELETE FROM bands WHERE id = ?', b.id);
+  res.json({ ok: true });
+});
+
 // ---------- reminders ----------
 // Owners nudge whoever a deal is waiting on: the artist to sign (offered), to finish the work
 // (active), or the client to confirm & pay (delivered). The artist sees it until they tap "Got it".
@@ -1353,6 +1423,8 @@ async function exportData(game, viewer) {
     challenge_entries: (await db.all('SELECT e.*, c.status AS c_status, c.ends_at AS c_ends FROM challenge_entries e JOIN challenges c ON c.id = e.challenge_id WHERE c.game_id = ? ORDER BY e.challenge_id, e.created_at', game.id))
       .filter((x) => isOwner || x.user_id === viewer.id || x.c_status !== 'active' || Date.now() >= x.c_ends)
       .map(({ c_status, c_ends, ...x }) => x),
+    bands: (await db.all('SELECT id, name, note, created_at FROM bands WHERE game_id = ? ORDER BY lower(name), id', game.id)).map((b) => ({ ...b })),
+    band_members: await db.all('SELECT m.band_id, b.name AS band_name, m.user_id, u.display_name FROM band_members m JOIN bands b ON b.id = m.band_id JOIN users u ON u.id = m.user_id WHERE b.game_id = ? ORDER BY lower(b.name), lower(u.display_name)', game.id),
     calendar_events: await db.all('SELECT id, title, kind, day, end_day, time, details, created_at FROM calendar_events WHERE game_id = ? ORDER BY day, time, id', game.id),
     job_requests: await db.all('SELECT id, kind, user_id, job_id, pricing, quantity, due_days, payout_id, amount, spots, when_text, details, status, contract_id, created_at FROM job_requests WHERE game_id = ? ORDER BY id', game.id),
   };
@@ -1442,6 +1514,7 @@ async function purgeSeason(gameId) {
   await db.run('DELETE FROM studio_bookings WHERE game_id = ?', gameId);
   await db.run('DELETE FROM calendar_events WHERE game_id = ?', gameId);
   await db.run('DELETE FROM reminders WHERE game_id = ?', gameId);
+  await db.run('DELETE FROM bands WHERE game_id = ?', gameId); // members go with them
   const gone = await db.run(`DELETE FROM users u WHERE u.role = 'player' AND u.game_id = ?
     AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM contracts c WHERE c.buyer_id = u.id OR c.seller_id = u.id)

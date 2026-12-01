@@ -81,6 +81,9 @@ async function refresh(game) {
   e.bookings = await db.all('SELECT * FROM studio_bookings WHERE game_id = ? AND (starts_at > ? OR status = ?) ORDER BY starts_at', gid, Date.now() - 30 * 86_400_000, 'pending');
   // Reminders from the last 30 days (owners see when each deal was last nudged; artists see theirs).
   e.reminders = await db.all('SELECT * FROM reminders WHERE game_id = ? AND created_at > ? ORDER BY id DESC LIMIT 500', gid, Date.now() - 30 * 86_400_000);
+  // Bands (groups of artists) and who's in each.
+  e.bands = await db.all('SELECT * FROM bands WHERE game_id = ? ORDER BY lower(name), id', gid);
+  e.bandMembers = e.bands.length ? await db.all(`SELECT * FROM band_members WHERE band_id IN (${e.bands.map(() => '?').join(',')})`, ...e.bands.map((b) => b.id)) : [];
   // Calendar dates Record Owners added (small table); no-school days push due dates back.
   e.calendar = await db.all('SELECT * FROM calendar_events WHERE game_id = ? ORDER BY day, time, id', gid);
   e.noSchool = noSchoolSet(e.calendar);

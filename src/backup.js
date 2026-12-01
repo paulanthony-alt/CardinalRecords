@@ -340,6 +340,10 @@ async function writeReportPdf(out, game, opts = {}) {
     events.get(e.contract_id).push(e);
   }
   const noSchool = noSchoolSet(await db.all('SELECT kind, day, end_day FROM calendar_events WHERE game_id = ?', game.id));
+  const bandsOf = new Map();
+  for (const m of await db.all('SELECT m.user_id, b.name FROM band_members m JOIN bands b ON b.id = m.band_id WHERE b.game_id = ? ORDER BY lower(b.name)', game.id)) {
+    bandsOf.set(m.user_id, [...(bandsOf.get(m.user_id) || []), m.name]);
+  }
   const chats = new Map((await db.all("SELECT actor_id AS k, COUNT(*) AS n FROM feed WHERE game_id = ? AND kind = 'chat' GROUP BY actor_id", game.id)).map((r) => [r.k, r.n]));
   const challengeRows = await db.all('SELECT e.user_id, e.place FROM challenge_entries e JOIN challenges c ON c.id = e.challenge_id WHERE c.game_id = ? AND c.status <> ?', game.id, 'cancelled');
   const studio = await db.all("SELECT user_id, status FROM studio_bookings WHERE game_id = ? AND status IN ('approved', 'noshow')", game.id);
@@ -406,6 +410,7 @@ async function writeReportPdf(out, game, opts = {}) {
       ['Lobby messages posted', String(c.chats), 'Studio challenges entered / placed', `${c.entered} / ${c.won}`],
       ['Studio sessions booked / no-shows', `${c.sessions} / ${c.noshows}`, 'Badges', r.badges.map((b) => b.name).join(', ') || 'None yet'],
     ], game.name, { size: 8.5 });
+    if (bandsOf.get(c.p.id)) { doc.font('Helvetica').fontSize(8.5).fillColor('#1a1a1a').text(clean(`Band${bandsOf.get(c.p.id).length > 1 ? 's' : ''}: ${bandsOf.get(c.p.id).join(', ')}`), L, doc.y, { width: W }); doc.moveDown(0.3); }
     if (c.p.profile_url) { doc.font('Helvetica').fontSize(8.5).fillColor('#1a1a1a').text(clean(`Artist profile: ${c.p.profile_url}`), L, doc.y, { width: W }); doc.moveDown(0.6); }
 
     ensure(50, game.name);
