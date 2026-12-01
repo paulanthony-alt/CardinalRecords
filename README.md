@@ -107,6 +107,14 @@ Owners can add their own items to a season's rate sheet with **Add to rate sheet
 
 Each item has a name (no duplicates on the sheet) and an optional description. New jobs and label pay are announced in the lobby (can be turned off); fees aren't. Added items are marked **Added** on the Rate Sheet with **Edit** and **Remove**. Their amounts can also be changed with the rest of the sheet in Admin -> Rate sheet. Changes apply to new deals, label jobs and charges; ones already made keep their amount. **Remove** takes an item off the sheet for new use, but old deals, label jobs and payments keep its name, and a label job already posted can still be paid. Added items belong to one season, and are in the data download and backups.
 
+## Bands
+
+Students who work together can be grouped into **bands**. On the **Roster** page, owners click **New band**, name it, add an optional description (like "Indie rock · 3rd period"), and tick who's in it (with a search box for big classes). An artist can be in more than one band, and the form shows which bands each artist is already in. New bands are announced in the lobby (can be turned off).
+
+Everyone sees the **Bands** card on the Roster, a band chip on each artist's card and artist page, and tabs to filter the roster by band (or **Not in a band**). Owners can **Edit** a band (rename, change who's in it) or delete it; deleting only removes the group, not the artists or anything they did. Admin -> Roster & PINs shows each artist's bands, and so does the grading report.
+
+Bands belong to one season. An artist moved to another season drops off that season's bands. Bands are in the data download, and offloading a season deletes them.
+
 ## Reminders and closing out deals
 
 **Artists** get a **Reminders** box at the top of every page:

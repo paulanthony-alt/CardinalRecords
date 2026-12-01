@@ -298,6 +298,23 @@ CREATE TABLE IF NOT EXISTS reminders (
   seen_at     BIGINT
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_game ON reminders(game_id, user_id);
+
+-- Bands: Record Owners group artists in a season and name the group. An artist can be in more than one.
+CREATE TABLE IF NOT EXISTS bands (
+  id          SERIAL  PRIMARY KEY,
+  game_id     INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  note        TEXT    NOT NULL DEFAULT '',
+  created_by  INTEGER,
+  created_at  BIGINT  NOT NULL,
+  updated_at  BIGINT  NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bands_game ON bands(game_id);
+CREATE TABLE IF NOT EXISTS band_members (
+  band_id  INTEGER NOT NULL REFERENCES bands(id) ON DELETE CASCADE,
+  user_id  INTEGER NOT NULL,
+  PRIMARY KEY (band_id, user_id)
+);
 `;
 
 // Statements inside tx() run on that transaction's client; everything else uses the pool.
