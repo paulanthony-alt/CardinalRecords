@@ -528,6 +528,7 @@ app.get('/api/games/:gameId/state', auth, async (req, res) => {
   }));
 
   const pub = new Set(G.PUBLIC_STATUSES);
+  const myDeals = new Set([...e.contracts.values()].filter((c) => c.buyer_id === me.id || c.seller_id === me.id).map((c) => `deal:${c.id}`));
   const contractsOut = [...e.contracts.values()]
     .filter((c) => isOwner || c.buyer_id === me.id || c.seller_id === me.id || pub.has(c.status))
     .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id)
@@ -591,6 +592,15 @@ app.get('/api/games/:gameId/state', auth, async (req, res) => {
       return (e.bands || []).map((b) => ({ id: b.id, name: b.name, note: b.note, createdAt: b.created_at,
         members: (e.bandMembers || []).filter((m) => m.band_id === b.id && onRoster.has(m.user_id)).map((m) => m.user_id) }));
     })(),
+    // Messages: owners see every conversation; an artist sees their own conversation with the
+    // Record Owners and the comments on deals they're part of.
+    messages: (e.messages || []).filter((m) => isOwner || m.thread === `dm:${me.id}` || myDeals.has(m.thread))
+      .map((m) => ({ id: m.id, thread: m.thread, authorId: m.author_id, body: m.body, at: m.created_at })),
+    // When each conversation was last read: the viewer's own (unread counts), and for owners, the artists' too ("Seen").
+    messageReads: (isOwner
+      ? await db.all('SELECT user_id, thread, read_at FROM message_reads WHERE game_id = ?', game.id)
+      : await db.all('SELECT user_id, thread, read_at FROM message_reads WHERE game_id = ? AND user_id = ?', game.id, me.id))
+      .map((r) => ({ userId: r.user_id, thread: r.thread, at: Number(r.read_at) })),
     // Calendar: dates the Record Owners added, for everyone in the season.
     calendar: (e.calendar || []).map((x) => ({ id: x.id, title: x.title, kind: x.kind, day: x.day, endDay: x.end_day, time: x.time, details: x.details, createdAt: x.created_at })),
     challenges: (e.challenges || []).map((c) => {
@@ -1322,6 +1332,88 @@ app.post('/api/reminders/:reminderId/seen', auth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- messages ----------
+// Two kinds of conversation, both private:
+//   dm:<artistId>      one artist and the Record Owners (any owner can read and answer)
+//   deal:<contractId>  comments on a deal: the client, the artist and the Record Owners.
+//                      Owners use it to ask about a deal's details before approving it.
+// Artists can't message each other privately; that's what the lobby is for.
+const MSG_MAX = 1000;
+const MSG_BURST = [20, 10 * 60_000]; // an artist can send up to 20 messages per 10 minutes
+async function threadFor(game, user, thread) {
+  const m = /^(dm|deal):(\d{1,9})$/.exec(String(thread || ''));
+  if (!m) fail('Pick a conversation');
+  const id = Number(m[2]);
+  const isOwner = user.role === 'owner';
+  if (m[1] === 'dm') {
+    if (!isOwner && id !== user.id) fail('You can only message the Record Owners', 403);
+    const u = await db.get("SELECT id FROM users WHERE id = ? AND role = 'player' AND game_id = ?", id, game.id);
+    if (!u) fail('That artist is not on this label', 404);
+    return { thread: `dm:${id}`, kind: 'dm', userId: id };
+  }
+  const c = await db.get('SELECT * FROM contracts WHERE id = ? AND game_id = ?', id, game.id);
+  if (!c) fail('Deal not found', 404);
+  if (!isOwner && user.id !== c.buyer_id && user.id !== c.seller_id) fail('Only the artists on this deal and the Record Owners can comment on it', 403);
+  return { thread: `deal:${id}`, kind: 'deal', contract: c };
+}
+const markRead = (userId, thread, gameId, at = Date.now()) => db.run(
+  'INSERT INTO message_reads (user_id, thread, game_id, read_at) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, thread, game_id) DO UPDATE SET read_at = GREATEST(message_reads.read_at, EXCLUDED.read_at)',
+  userId, thread, gameId, at);
+async function sendMessage(game, user, thread, body) {
+  const at = Date.now();
+  const { id } = await db.get('INSERT INTO messages (game_id, thread, author_id, body, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id', game.id, thread, user.id, body, at);
+  await markRead(user.id, thread, game.id, at);
+  return id;
+}
+async function canMessage(game, user) {
+  if (['archived', 'offloaded'].includes(game.status)) fail('This season is archived. Messages are read-only.');
+  if (user.role === 'owner') return;
+  const n = await db.get('SELECT COUNT(*)::int AS n FROM messages WHERE author_id = ? AND game_id = ? AND created_at > ?', user.id, game.id, Date.now() - MSG_BURST[1]);
+  if (n.n >= MSG_BURST[0]) fail("That's a lot of messages at once. Wait a few minutes and try again.", 429);
+}
+
+app.post('/api/games/:gameId/messages', auth, async (req, res) => {
+  const game = await gameFor(req);
+  await canMessage(game, req.user);
+  const t = await threadFor(game, req.user, req.body?.thread);
+  const body = str(req.body?.body, 'Message', { min: 1, max: MSG_MAX });
+  res.json({ ok: true, id: await sendMessage(game, req.user, t.thread, body), thread: t.thread });
+});
+
+// Owners: the same message to several artists at once. Each artist gets it in their own
+// private conversation, so replies stay private.
+app.post('/api/games/:gameId/messages/bulk', auth, ownerOnly, async (req, res) => {
+  const game = await gameFor(req);
+  await canMessage(game, req.user);
+  const body = str(req.body?.body, 'Message', { min: 1, max: MSG_MAX });
+  const ids = Array.isArray(req.body?.userIds) ? [...new Set(req.body.userIds.map((x) => int(x, 'Artist')))] : [];
+  if (!ids.length) fail('Pick at least one artist');
+  if (ids.length > 200) fail('Up to 200 artists at once');
+  const ok = await db.all(`SELECT id FROM users WHERE role = 'player' AND game_id = ? AND id IN (${ids.map(() => '?').join(',')})`, game.id, ...ids);
+  if (ok.length !== ids.length) fail('Every artist has to be on this label');
+  await tx(async () => { for (const id of ids) await sendMessage(game, req.user, `dm:${id}`, body); });
+  res.json({ ok: true, sent: ids.length });
+});
+
+// Mark a conversation read. This only changes the reader's own unread counts, so it
+// doesn't move the shared revision (res.send, not res.json): nobody else needs to reload.
+app.post('/api/games/:gameId/messages/read', auth, async (req, res) => {
+  const game = await gameFor(req, { offloaded: false });
+  const t = await threadFor(game, req.user, req.body?.thread);
+  const at = Math.min(Number(req.body?.at) || Date.now(), Date.now());
+  await markRead(req.user.id, t.thread, game.id, at);
+  res.type('json').send(JSON.stringify({ ok: true, thread: t.thread, at }));
+});
+
+// Owners: remove a message (a mistake, or something that shouldn't be there).
+app.delete('/api/messages/:messageId', auth, ownerOnly, async (req, res) => {
+  const m = await db.get('SELECT * FROM messages WHERE id = ?', int(req.params.messageId, 'Message'));
+  if (!m) fail('That message is already gone', 404);
+  await db.run('DELETE FROM messages WHERE id = ?', m.id);
+  SC.drop(m.game_id);
+  res.json({ ok: true });
+});
+
 // ---------- tracks / showcase ----------
 // Artists share a link to their music on a streaming site; the app stores the link, not audio.
 app.post('/api/games/:gameId/tracks', auth, async (req, res) => {
@@ -1425,6 +1517,8 @@ async function exportData(game, viewer) {
       .map(({ c_status, c_ends, ...x }) => x),
     bands: (await db.all('SELECT id, name, note, created_at FROM bands WHERE game_id = ? ORDER BY lower(name), id', game.id)).map((b) => ({ ...b })),
     band_members: await db.all('SELECT m.band_id, b.name AS band_name, m.user_id, u.display_name FROM band_members m JOIN bands b ON b.id = m.band_id JOIN users u ON u.id = m.user_id WHERE b.game_id = ? ORDER BY lower(b.name), lower(u.display_name)', game.id),
+    messages: (await db.all('SELECT m.id, m.thread, m.author_id, u.display_name AS author, m.body, m.created_at FROM messages m LEFT JOIN users u ON u.id = m.author_id WHERE m.game_id = ? ORDER BY m.id', game.id))
+      .filter((m) => isOwner || m.thread === `dm:${viewer.id}` || mine.has(Number(m.thread.startsWith('deal:') ? m.thread.slice(5) : NaN))),
     calendar_events: await db.all('SELECT id, title, kind, day, end_day, time, details, created_at FROM calendar_events WHERE game_id = ? ORDER BY day, time, id', game.id),
     job_requests: await db.all('SELECT id, kind, user_id, job_id, pricing, quantity, due_days, payout_id, amount, spots, when_text, details, status, contract_id, created_at FROM job_requests WHERE game_id = ? ORDER BY id', game.id),
   };
@@ -1515,6 +1609,8 @@ async function purgeSeason(gameId) {
   await db.run('DELETE FROM calendar_events WHERE game_id = ?', gameId);
   await db.run('DELETE FROM reminders WHERE game_id = ?', gameId);
   await db.run('DELETE FROM bands WHERE game_id = ?', gameId); // members go with them
+  await db.run('DELETE FROM messages WHERE game_id = ?', gameId);
+  await db.run('DELETE FROM message_reads WHERE game_id = ?', gameId);
   const gone = await db.run(`DELETE FROM users u WHERE u.role = 'player' AND u.game_id = ?
     AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM contracts c WHERE c.buyer_id = u.id OR c.seller_id = u.id)

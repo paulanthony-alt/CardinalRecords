@@ -135,6 +135,17 @@ Each row has **Remind** plus **Pay out** (delivered) or **Void & refund** (unsig
 
 Reminders aren't posted in the lobby, and offloading a season deletes them.
 
+## Messages and deal questions
+
+**Messages** (in the menu) are private conversations between each artist and the Record Owners.
+- **Artists** see one conversation with the teachers and can write to them any time. They can't message other artists privately; that's what the lobby is for. To stop flooding, an artist can send up to 20 messages per 10 minutes.
+- **Owners** see a list of every artist, newest first, with an unread count and a **Reply** tag when an artist wrote last. Every owner can read and answer every conversation. Filter by **Unread** or **Waiting for a reply**. **Message artists** sends one message to several artists (tick them, pick a band, or everyone); each gets it in their own private conversation, so replies stay private. Each artist page has a **Message** button, and owners see "Seen" once the artist has read the latest message.
+- Owners can delete any message (the trash icon).
+
+**Questions on a deal.** Every contract page has a **Questions & comments** box that only the client, the artist and the Record Owners can see. In **Admin -> Review queue**, each deal has **Ask a question**: it opens the deal's comments in a pop-up, so an owner can ask about the details before approving, then **Approve** right there. The comment count shows on the deal in the queue and on contract cards, marked **new** when someone answered.
+
+Artists see new messages and deal questions at the top of every page (in the Reminders box) until they open them, and the **Messages** menu item shows how many are unread. Nothing is posted in the lobby. Archived seasons are read-only. Messages are in the data download, and offloading a season deletes them.
+
 ## Deal deadlines
 
 A deal's "due in X days" counts **school days**: weekends don't count. It starts the day the label approves the deal, and work is due by the end of the Xth weekday (11:59 PM school time). Approved Friday with 1 day is due at the end of Monday; approved on a weekend, counting starts Monday. School time is `America/New_York`, which can be changed with the `SCHOOL_TZ` environment variable. **No-school days** on the Calendar are skipped too. Deals show **Due in N days**, **Overdue**, **On time** or **Delivered late**. Overdue deals are counted in the admin bar, and owners get a **Charge the late fee** button on late deals (still once per deal).
@@ -221,7 +232,7 @@ All data lives in the Neon database, not on the Render server (Render's free dis
 Shown in the app under **Privacy** on the sign-in screen and the Data page. The server stores:
 - usernames (set by owners) and the artist name, role, bio and color players choose;
 - PINs, readable by owners so they can help students who forget;
-- game activity: ledger, contracts and their notes, ratings, lobby messages, Release Guide progress, Showcase links, likes and listens;
+- game activity: ledger, contracts and their notes, ratings, lobby messages, private messages with the Record Owners and deal comments, Release Guide progress, Showcase links, likes and listens;
 - last-seen time (for the online dot) and a sign-in session cookie (30 days).
 
 It does **not** collect email, phone, address, birthday, photos or location. It has no analytics, ads or tracking, and loads nothing from other sites: the fonts are self-hosted in `public/fonts` (SIL Open Font License). It writes no request or IP logs of its own; Render and Neon keep their usual platform logs. A season's data is deleted when owners offload it. Owners should pick usernames that aren't students' full names.
