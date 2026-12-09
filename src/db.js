@@ -315,6 +315,26 @@ CREATE TABLE IF NOT EXISTS band_members (
   user_id  INTEGER NOT NULL,
   PRIMARY KEY (band_id, user_id)
 );
+
+-- Messages. thread is 'dm:<artistId>' (one artist and the Record Owners) or
+-- 'deal:<contractId>' (comments on a deal: its two artists and the Record Owners).
+CREATE TABLE IF NOT EXISTS messages (
+  id          SERIAL  PRIMARY KEY,
+  game_id     INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  thread      TEXT    NOT NULL,
+  author_id   INTEGER NOT NULL,
+  body        TEXT    NOT NULL,
+  created_at  BIGINT  NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_game ON messages(game_id, thread);
+-- When each person last read each conversation (for the unread counts).
+CREATE TABLE IF NOT EXISTS message_reads (
+  user_id  INTEGER NOT NULL,
+  thread   TEXT    NOT NULL,
+  game_id  INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  read_at  BIGINT  NOT NULL,
+  PRIMARY KEY (user_id, thread, game_id)
+);
 `;
 
 // Statements inside tx() run on that transaction's client; everything else uses the pool.

@@ -63,6 +63,7 @@ const ICONS = {
   flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
   key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
 };
@@ -304,11 +305,180 @@ function contractCard(c) {
   const needs = needsMe(c);
   return `<div class="it contract st-${c.status} ${needs ? 'sel' : ''}" data-act="nav" data-to="#/contract/${c.id}">
     <span class="chip s-${c.status}">${STATUS[c.status]}</span>
-    <div class="it-main"><div><b>${esc(c.title)}</b> <span class="c-no mono">${cno(c.id)}</span>${needs ? ' <span class="needs-tag">Your move</span>' : ''}</div>
+    <div class="it-main"><div><b>${esc(c.title)}</b> <span class="c-no mono">${cno(c.id)}</span>${needs ? ' <span class="needs-tag">Your move</span>' : ''}${commentChip(c)}</div>
       <div class="sub">${esc(nameOf(c.buyerId))} hired ${esc(nameOf(c.sellerId))}${c.jobId ? ` · ${esc(pricingText(c))}` : ''}${!c.dueAt && c.dueDays ? ` · due ${plural(c.dueDays, 'school day')} after approval` : ''} ${dueBadge(c)}</div></div>
     <div class="it-amt mono">${money(c.amount)}</div>
     ${acts.length ? `<div class="c-actions">${acts.slice(0, 3).map(([a, l, k]) => `<button class="btn sm ${k}" data-act="contract" data-id="${c.id}" data-a="${a}">${l}</button>`).join('')}</div>` : ''}
   </div>`;
+}
+
+// ============================================================ messages
+// Private conversations. 'dm:<artistId>' is one artist and the Record Owners; 'deal:<id>'
+// is the comments on a deal (its two artists and the owners). Artists can't DM each other.
+const allMsgs = () => S.state?.messages || [];
+const msgsIn = (thread) => allMsgs().filter((m) => m.thread === thread);
+const readAt = (thread, uid = S.user.id) => (S.state?.messageReads || []).find((r) => r.thread === thread && r.userId === uid)?.at || 0;
+const authorIsOwner = (m) => !!S.state?.owners.find((o) => o.id === m.authorId);
+/**
+ * Unread messages in a conversation, for me. Owners count only what artists wrote
+ * (a message another teacher sent isn't something to answer); artists count everything not theirs.
+ */
+const unreadIn = (thread) => {
+  const since = readAt(thread);
+  return msgsIn(thread).filter((m) => m.at > since && m.authorId !== S.user.id && (!isOwner() || !authorIsOwner(m)));
+};
+const dmThreads = () => [...new Set(allMsgs().filter((m) => m.thread.startsWith('dm:')).map((m) => m.thread))];
+const dealThreads = () => [...new Set(allMsgs().filter((m) => m.thread.startsWith('deal:')).map((m) => m.thread))];
+const unreadDms = () => (isOwner() ? dmThreads() : [`dm:${S.user.id}`]).filter((t) => unreadIn(t).length).length;
+const unreadDealComments = () => dealThreads().filter((t) => unreadIn(t).length).length;
+const dealOf = (thread) => S.state.contracts.find((c) => `deal:${c.id}` === thread);
+/** An artist's conversation is "waiting for a reply" when an artist wrote last. */
+const waitingReply = (thread) => { const l = msgsIn(thread).at(-1); return !!l && !authorIsOwner(l); };
+const canWrite = () => S.state && !['archived', 'offloaded'].includes(S.state.game.status);
+S.ui.drafts = S.ui.drafts || {};
+
+/** One conversation: the messages, then a box to write. */
+function threadView(thread, { placeholder = 'Write a message…', emptyText = 'No messages yet.', compact = false } = {}) {
+  const list = msgsIn(thread);
+  const since = readAt(thread);
+  // Owners: show when the artist last read the conversation, under the last owner message.
+  const artistId = thread.startsWith('dm:') ? Number(thread.slice(3)) : null;
+  const seenAt = isOwner() && artistId ? readAt(thread, artistId) : 0;
+  const lastMine = [...list].reverse().find((m) => authorIsOwner(m));
+  const bubble = (m) => {
+    const mine = m.authorId === S.user.id;
+    const fresh = !mine && m.at > since;
+    return `<div class="msg ${mine ? 'mine' : ''} ${authorIsOwner(m) ? 'from-owner' : ''} ${fresh ? 'new' : ''}" data-msg="${m.id}">
+      ${mine ? '' : avatar(person(m.authorId), 'sm')}
+      <div class="msg-b"><div class="msg-meta"><b>${esc(nameOf(m.authorId))}</b>${authorIsOwner(m) ? ' <span class="tag">Record Owner</span>' : ''}<time title="${esc(new Date(m.at).toLocaleString())}">${ago(m.at)}</time>
+        ${isOwner() ? `<button class="msg-del" data-act="msg-delete" data-id="${m.id}" aria-label="Delete this message" title="Delete">${icon('trash')}</button>` : ''}</div>
+        <div class="msg-text">${esc(m.body)}</div>
+        ${seenAt && lastMine && m.id === lastMine.id && seenAt >= m.at ? `<small class="seen">Seen ${ago(seenAt)}</small>` : ''}</div></div>`;
+  };
+  return `<div class="thread ${compact ? 'compact' : ''}" data-thread="${thread}">
+    <div class="msgs" data-scroll-end="1">${list.length ? list.map(bubble).join('') : `<p class="muted msgs-empty">${emptyText}</p>`}</div>
+    ${canWrite() ? `<form class="msg-compose" data-form="msg"><input type="hidden" name="thread" value="${thread}" />
+      <textarea name="body" rows="2" maxlength="1000" required placeholder="${esc(placeholder)}" data-draft="${thread}" aria-label="Message">${esc(S.ui.drafts[thread] || '')}</textarea>
+      <button class="btn primary">${icon('send')}Send</button></form>` : '<p class="muted">This season is archived. Messages are read-only.</p>'}</div>`;
+}
+
+/** Comments on a deal, on the contract page and in the review queue. */
+function dealComments(c, { compact = false } = {}) {
+  const t = `deal:${c.id}`;
+  const ownerAsk = isOwner() && c.status === 'review';
+  return `<div class="card deal-comments" id="comments"><div class="card-head"><h3>${icon('message')}Questions &amp; comments</h3><span class="more">${plural(msgsIn(t).length, 'comment')}</span></div>
+    <p class="muted" style="margin-top:-6px">${isOwner() ? `Only ${esc(firstName(c.buyerId))}, ${esc(firstName(c.sellerId))} and the Record Owners see these.` : 'Only the two artists on this deal and the Record Owners see these.'}${ownerAsk ? ' Ask about anything that isn\'t clear before you approve.' : ''}</p>
+    ${threadView(t, { compact, placeholder: ownerAsk ? `Ask ${firstName(c.buyerId)} and ${firstName(c.sellerId)} about this deal…` : 'Ask a question or add a detail…', emptyText: 'No comments yet.' })}</div>`;
+}
+
+/** Owners, from the review queue: the deal's comments in a pop-up, so they stay in the queue. */
+function dealAskModal(id) {
+  const c = S.state.contracts.find((x) => x.id === Number(id));
+  if (!c) return;
+  modal(`${modalHead(`Questions about ${esc(c.title)}`, `${esc(nameOf(c.buyerId))} hires ${esc(nameOf(c.sellerId))} for ${money(c.amount)}. They see your question on the deal, in their reminders, and can answer here.`)}
+    ${c.terms ? `<div class="terms" style="margin-bottom:12px">${esc(c.terms)}</div>` : ''}
+    <div id="deal-ask" data-modal-thread="deal:${c.id}">${threadView(`deal:${c.id}`, { compact: true, placeholder: `Ask ${firstName(c.buyerId)} and ${firstName(c.sellerId)} about this deal…`, emptyText: 'No questions yet. Ask about anything that isn\'t clear.' })}</div>
+    <div class="modal-foot"><a class="btn ghost" href="#/contract/${c.id}" data-act="close-modal">Open the contract</a>${c.status === 'review' ? `<button class="btn green" data-act="contract" data-id="${c.id}" data-a="approve">${icon('check')}Approve</button>` : ''}<button type="button" class="btn" data-act="close-modal">Done</button></div>`);
+  afterRender();
+}
+
+/** After sending from the review queue's pop-up, show the new comment in it. */
+function refreshAskModal() {
+  const box = $('#deal-ask'); if (!box) return;
+  const c = S.state.contracts.find((x) => `deal:${x.id}` === box.dataset.modalThread); if (!c) return;
+  box.innerHTML = threadView(box.dataset.modalThread, { compact: true, placeholder: `Ask ${firstName(c.buyerId)} and ${firstName(c.sellerId)} about this deal…` });
+  box.querySelector('textarea')?.focus();
+}
+
+/** A chip saying how many comments a deal has, and whether any are new. */
+function commentChip(c) {
+  const t = `deal:${c.id}`; const n = msgsIn(t).length; const u = unreadIn(t).length;
+  if (!n) return '';
+  return `<span class="cm-chip ${u ? 'new' : ''}" title="${plural(n, 'comment')}">${icon('message')}${n}${u ? ` · ${u} new` : ''}</span>`;
+}
+
+/** Messages page. Artists: their conversation with the Record Owners, plus deal comments. Owners: every artist. */
+function messagesView(id) {
+  const st = S.state;
+  if (!isOwner()) {
+    const t = `dm:${S.user.id}`;
+    const deals = dealThreads().map(dealOf).filter(Boolean).sort((a, b) => (msgsIn(`deal:${b.id}`).at(-1)?.at || 0) - (msgsIn(`deal:${a.id}`).at(-1)?.at || 0));
+    return `${pageHead('You', 'Messages', 'A private conversation between you and the Record Owners (your teachers). Ask questions, get feedback. Other artists can\'t see it.')}
+      <div class="grid-2" style="margin-top:0"><div class="card"><div class="card-head"><h3>${icon('shield')}Record Owners</h3></div>
+        ${threadView(t, { placeholder: 'Write to the Record Owners…', emptyText: 'No messages yet. Write to your teachers here any time.' })}</div>
+      <div class="card"><div class="card-head"><h3>${icon('file')}Comments on your deals</h3></div>
+        ${deals.length ? `<div class="convos">${deals.map((c) => convoRow(`deal:${c.id}`, `#/contract/${c.id}`, esc(c.title), `${esc(nameOf(c.buyerId))} hired ${esc(nameOf(c.sellerId))}`)).join('')}</div>`
+    : '<p class="muted">Questions and comments on your deals show up here. Open a contract to comment on it.</p>'}</div></div>`;
+  }
+  const people = st.roster.filter((p) => p.active || msgsIn(`dm:${p.id}`).length);
+  const sel = Number(id) || null;
+  const last = (t) => msgsIn(t).at(-1)?.at || 0;
+  const filter = S.ui.msgFilter || 'all';
+  let rows = people.map((p) => ({ p, t: `dm:${p.id}` }))
+    .sort((a, b) => (unreadIn(b.t).length ? 1 : 0) - (unreadIn(a.t).length ? 1 : 0) || last(b.t) - last(a.t) || a.p.displayName.localeCompare(b.p.displayName));
+  if (filter === 'unread') rows = rows.filter((r) => unreadIn(r.t).length);
+  if (filter === 'reply') rows = rows.filter((r) => waitingReply(r.t));
+  const deals = dealThreads().map(dealOf).filter(Boolean).sort((a, b) => last(`deal:${b.id}`) - last(`deal:${a.id}`));
+  const selP = sel && st.roster.find((p) => p.id === sel);
+  const tabs = [['all', 'Everyone'], ['unread', `Unread (${people.filter((p) => unreadIn(`dm:${p.id}`).length).length})`], ['reply', 'Waiting for a reply']];
+  return `${pageHead('The Label', 'Messages', 'Private conversations with each artist. Every Record Owner can read and answer them; artists can\'t see each other\'s.', canWrite() ? `<button class="btn primary" data-act="msg-new">${icon('send')}Message artists</button>` : '')}
+    <div class="msg-layout">
+      <div class="card convo-list"><div class="tabs sm">${tabs.map(([k, l]) => `<button class="tab ${filter === k ? 'on' : ''}" data-act="msg-filter" data-f="${k}">${l}</button>`).join('')}</div>
+        ${rows.length ? `<div class="convos">${rows.map(({ p, t }) => convoRow(t, `#/messages/${p.id}`, esc(p.displayName), '', p.id === sel, p)).join('')}</div>` : '<p class="muted">Nobody here.</p>'}</div>
+      <div class="card convo-main">${selP ? `<div class="card-head"><h3>${avatar(selP, 'sm')}<a href="#/artist/${selP.id}">${esc(selP.displayName)}</a></h3>${bandChips(selP.id)}</div>
+          ${threadView(`dm:${selP.id}`, { placeholder: `Write to ${firstName(selP.id)}…`, emptyText: `No messages with ${esc(firstName(selP.id))} yet.` })}`
+    : empty('message', 'Pick an artist', 'Choose someone on the left to read or write to them, or use "Message artists" to send one message to several at once.')}</div>
+    </div>
+    <div class="card"><div class="card-head"><h3>${icon('file')}Deal comments</h3><span class="more">${plural(deals.length, 'deal')}</span></div>
+      <p class="muted" style="margin-top:-6px">Questions and comments on deals. Ask about a deal from the Review queue or the contract page.</p>
+      ${deals.length ? `<div class="convos">${deals.slice(0, 30).map((c) => convoRow(`deal:${c.id}`, `#/contract/${c.id}`, `${esc(c.title)} <span class="c-no mono">${cno(c.id)}</span>`, `${esc(nameOf(c.buyerId))} hired ${esc(nameOf(c.sellerId))} · ${STATUS[c.status]}`)).join('')}</div>` : '<p class="muted">No deal comments yet.</p>'}</div>`;
+}
+
+function convoRow(thread, href, title, sub, sel = false, p = null) {
+  const l = msgsIn(thread).at(-1);
+  const u = unreadIn(thread).length;
+  const wait = isOwner() && thread.startsWith('dm:') && waitingReply(thread);
+  return `<a class="convo ${sel ? 'sel' : ''} ${u ? 'unread' : ''}" href="${href}">${p ? avatar(p, 'sm') : `<span class="convo-ic">${icon('file')}</span>`}
+    <div class="convo-main-t"><div class="convo-top"><b>${title}</b>${l ? `<time>${ago(l.at)}</time>` : ''}</div>
+      <div class="convo-sub">${l ? `${l.authorId === S.user.id ? 'You: ' : `${esc(firstName(l.authorId))}: `}${esc(l.body.slice(0, 90))}` : `<span class="dim">${sub || 'No messages yet'}</span>`}</div>
+      ${l && sub ? `<div class="convo-sub dim">${sub}</div>` : ''}</div>
+    ${u ? `<span class="count">${u}</span>` : wait ? '<span class="tag">Reply</span>' : ''}</a>`;
+}
+
+/** Owners: one message to several artists (each gets it privately). */
+function msgNewModal(preset = []) {
+  const r = activeRoster().sort((a, b) => a.displayName.localeCompare(b.displayName));
+  modal(`${modalHead('Message artists', 'Each artist gets it in their own private conversation with the Record Owners, so their replies stay private.')}
+    <form data-form="msg-bulk" id="msg-bulk-form">
+      ${bands().length ? `<div class="field"><span>Pick a band</span><div class="band-chips">${bands().map((b) => `<button type="button" class="band-chip" data-act="msg-pick-band" data-id="${b.id}">${icon('music')}${esc(b.name)}</button>`).join('')}</div></div>` : ''}
+      <div class="field"><span>Artists</span><label class="check"><input type="checkbox" name="all" value="1" data-change="pick-all" data-target="msg-pick" /> Every active artist (${r.length})</label>
+        <div class="pick-list" id="msg-pick">${r.map((p) => `<label class="check"><input type="checkbox" name="u" value="${p.id}" ${preset.includes(p.id) ? 'checked' : ''} /> ${esc(p.displayName)}</label>`).join('') || '<span class="muted">No artists yet.</span>'}</div></div>
+      <label class="field"><span>Message</span><textarea name="body" rows="4" maxlength="1000" required placeholder="Check your deals before Friday…"></textarea></label>
+      <div class="modal-foot"><button type="button" class="btn ghost" data-act="close-modal">Cancel</button><button class="btn primary">${icon('send')}Send</button></div></form>`);
+}
+
+// After each render: scroll conversations to the newest message, and mark what's on screen read.
+const reading = new Set();
+function afterRender() {
+  for (const el of document.querySelectorAll('[data-scroll-end]')) el.scrollTop = el.scrollHeight;
+  if (document.hidden || !S.state) return;
+  for (const el of document.querySelectorAll('.thread[data-thread]')) {
+    const t = el.dataset.thread;
+    const u = unreadIn(t);
+    if (!u.length || reading.has(t)) continue;
+    const at = Math.max(...u.map((m) => m.at));
+    reading.add(t);
+    api('POST', `/api/games/${S.gameId}/messages/read`, { thread: t, at }).then(() => {
+      // Only my own counts change, so update them here instead of reloading the season.
+      const rows = S.state.messageReads || (S.state.messageReads = []);
+      const r = rows.find((x) => x.thread === t && x.userId === S.user.id);
+      if (r) r.at = Math.max(r.at, at); else rows.push({ userId: S.user.id, thread: t, at });
+      S.stateKey = JSON.stringify(S.state);
+      // Update the unread counts in the menu, unless that would interrupt typing.
+      const a = document.activeElement;
+      if (!modalOpen() && !(a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName))) render();
+    }).catch(() => {}).finally(() => reading.delete(t));
+  }
 }
 
 
@@ -425,11 +595,21 @@ function remindersStrip(route) {
   const urgent = auto.filter((x) => x.level === 'over');
   // Hidden for today: teacher reminders and overdue/due-today work still show.
   const autoShown = hidden ? urgent : auto;
-  if (!sent.length && !autoShown.length) return '';
+  // New messages: from the Record Owners, and comments on my deals (not shown on the page where they're open).
+  const [r0, r1] = currentRoute();
+  const news = [`dm:${S.user.id}`, ...dealThreads()].map((t) => ({ t, u: unreadIn(t) })).filter((x) => x.u.length)
+    .filter((x) => !(r0 === 'messages' && x.t.startsWith('dm:')) && !(r0 === 'contract' && x.t === `deal:${r1}`));
+  if (!sent.length && !autoShown.length && !news.length) return '';
+  const newsRow = ({ t, u }) => {
+    const l = u.at(-1); const c = dealOf(t);
+    const who = `${esc(nameOf(l.authorId))}${authorIsOwner(l) ? ' (Record Owner)' : ''}`;
+    const head = c ? `${who} commented on "${esc(c.title)}":` : `New message from ${who}:`;
+    return `<li class="rm-teacher rm-msg">${icon('inbox')}<span><b>${head}</b> ${esc(l.body.length > 140 ? `${l.body.slice(0, 140)}…` : l.body)}${u.length > 1 ? ` <small class="dim">+${u.length - 1} more</small>` : ''}</span><a class="btn sm primary" href="${c ? `#/contract/${c.id}` : '#/messages'}">${c ? 'Open' : 'Reply'}</a></li>`;
+  };
   const row = (x) => `<li class="rm-${x.level}">${icon(x.level === 'over' ? 'flag' : 'clock')}<span>${x.text}</span>${route === 'contract' && currentRoute()[1] === String(x.c.id) ? '' : `<a class="btn sm" href="#/contract/${x.c.id}">Open</a>`}</li>`;
   return `<div class="reminders win" role="status" aria-label="Reminders">
     <div class="rm-head">${icon('bell')}<b>Reminders</b>${auto.length && !hidden ? `<button class="btn sm ghost" data-act="remind-hide">Hide for today</button>` : ''}</div>
-    <ul>${sent.map((r) => `<li class="rm-teacher">${icon('shield')}<span><b>From ${esc(nameOf(r.by))}:</b> ${esc(r.message)} <small class="dim">${ago(r.at)}</small></span>
+    <ul>${news.map(newsRow).join('')}${sent.map((r) => `<li class="rm-teacher">${icon('shield')}<span><b>From ${esc(nameOf(r.by))}:</b> ${esc(r.message)} <small class="dim">${ago(r.at)}</small></span>
         ${r.contractId ? `<a class="btn sm" href="#/contract/${r.contractId}">Open</a>` : ''}<button class="btn sm primary" data-act="remind-seen" data-id="${r.id}">Got it</button></li>`).join('')}
       ${autoShown.slice(0, 5).map(row).join('')}
       ${autoShown.length > 5 ? `<li class="rm-more"><a href="#/contracts">+ ${autoShown.length - 5} more in Contracts</a></li>` : ''}</ul></div>`;
@@ -446,7 +626,7 @@ function privacyModal() {
         <li>Your <b>username</b> (set by your Record Owner) and the <b>artist name, role, bio and color</b> you choose.</li>
         <li>Your <b>PIN</b>, so you can sign in. Record Owners can look it up if you forget it, so don't reuse a PIN from anywhere else.</li>
         <li>Your <b>artist profile link</b>, if you add one (a Google Slides or Doc you share).</li>
-        <li><b>What you do in the game:</b> your label money, deals and ratings, lobby messages, Release Guide progress and the music links you share.</li>
+        <li><b>What you do in the game:</b> your label money, deals and ratings, lobby messages, your messages with the Record Owners and comments on your deals, Release Guide progress and the music links you share.</li>
         <li>When you were <b>last online</b>, for the online dot.</li>
         <li>One <b>sign-in cookie</b> that keeps you signed in on this device for up to 30 days. No other cookies.</li>
       </ul>
@@ -565,6 +745,7 @@ function navItems() {
     { group: 'The Label' },
     { to: 'hq', label: 'HQ', ic: 'home' },
     ...(lobbyVisible() ? [{ to: 'lobby', label: 'Lobby', ic: 'message' }] : []),
+    { to: 'messages', label: 'Messages', ic: 'inbox', count: unreadDms() + unreadDealComments() },
     { to: 'rates', label: 'Rate Sheet', ic: 'dollar' },
     { to: 'contracts', label: 'Contracts', ic: 'file', count: isOwner() ? 0 : contractsNeeding },
     { to: 'jobs', label: 'Job Board', ic: 'bag', count: isOwner() ? labelJobsToPay().length : myRequestsWithHands() },
@@ -1048,6 +1229,7 @@ function contractDetailView(id) {
       </div>
       <div class="stack">
         ${acts.length ? `<div class="card"><div class="card-head"><h3>${icon('zap')}Actions</h3></div><div class="c-actions">${acts.map(([a, l, k]) => `<button class="btn ${k}" data-act="contract" data-id="${c.id}" data-a="${a}">${l}</button>`).join('')}</div></div>` : ''}
+        ${party ? dealComments(c) : ''}
         <div class="card"><div class="card-head"><h3>${icon('clock')}History</h3></div>
           ${c.events.length ? `<ul class="timeline">${c.events.map((e) => `<li>${avatar(person(e.actorId), 'sm')}<div style="flex:1;min-width:0"><b>${esc(nameOf(e.actorId))}</b> ${evLabel[e.action] || esc(e.action)}${e.amount != null && ['offered', 'counter'].includes(e.action) ? ` at <b class="gold">${money(e.amount)}</b>` : ''}${e.amount != null && ['late_fee', 'undone'].includes(e.action) ? ` (<b class="red">${money(e.amount)}</b>)` : ''}
             <div><time>${dateStr(e.at)}</time></div>${e.note && e.action !== 'offered' ? `<div class="note">${esc(e.note)}</div>` : ''}</div></li>`).join('')}</ul>`
@@ -1125,7 +1307,7 @@ function artistView(id) {
       <h1>${esc(p.displayName)}</h1><div class="muted">${esc(p.roleTitle || 'Artist')} · @${esc(p.username)}${online(p) ? ' · <span class="green">Online</span>' : ''}</div>
       ${bandsOf(p.id).length ? `<div class="band-chips">${bandsOf(p.id).map((b) => `<button type="button" class="band-chip" data-act="band-filter" data-id="${b.id}" title="${esc(b.members.map((u) => nameOf(u)).join(', '))}">${icon('music')}${esc(b.name)}</button>`).join('')}</div>` : ''}
       ${p.bio ? `<div class="bio">${esc(p.bio)}</div>` : ''}${badgesHtml(p.badges)}</div>
-      <div class="hero-actions">${p.profileUrl ? profileLink(p, 'btn') : ''}${isOwner() ? `<button class="btn" data-act="report" data-id="${p.id}">${icon('download')}Grading report</button>` : ''}${canHire ? `<button class="btn primary" data-act="hire" data-seller="${p.id}">${icon('dollar')}Hire ${esc(p.displayName)}</button>` : ''}</div></div></div>
+      <div class="hero-actions">${p.profileUrl ? profileLink(p, 'btn') : ''}${isOwner() ? `<a class="btn" href="#/messages/${p.id}">${icon('inbox')}Message</a><button class="btn" data-act="report" data-id="${p.id}">${icon('download')}Grading report</button>` : ''}${canHire ? `<button class="btn primary" data-act="hire" data-seller="${p.id}">${icon('dollar')}Hire ${esc(p.displayName)}</button>` : ''}</div></div></div>
     <div class="stats">
       ${stat('Chart', rank ? `#${rank}` : '—', '', 'red', 'chart')}
       ${stat('Net worth', money(p.stats.netWorth), '', 'gold', 'dollar')}
@@ -1332,10 +1514,10 @@ function reviewItem(c) {
   const fee = Math.round((c.amount * game().label_cut_pct) / 100);
   const detail = [pricingText(c), fee ? `label cut ${money(fee)}` : ''].filter(Boolean).join(' · ');
   return `<div class="review-item"><div style="min-width:0">
-    <div style="display:flex;gap:8px;align-items:center"><span class="c-no">${cno(c.id)}</span><a href="#/contract/${c.id}"><b>${esc(c.title)}</b></a></div>
+    <div style="display:flex;gap:8px;align-items:center"><span class="c-no">${cno(c.id)}</span><a href="#/contract/${c.id}"><b>${esc(c.title)}</b></a>${commentChip(c)}</div>
     <div class="parties" style="margin-top:6px">${nameLine(c.buyerId)}<span>hires</span>${nameLine(c.sellerId)}<span class="gold num" style="font-weight:700;font-size:15px">${money(c.amount)}</span>${detail ? `<span class="dim">(${esc(detail)})</span>` : ''}</div>
     ${c.terms ? `<div class="terms">${esc(c.terms)}</div>` : ''}</div>
-    <div class="c-actions"><button class="btn green" data-act="contract" data-id="${c.id}" data-a="approve">${icon('check')}Approve</button><button class="btn danger" data-act="contract" data-id="${c.id}" data-a="reject">Reject</button></div></div>`;
+    <div class="c-actions"><button class="btn green" data-act="contract" data-id="${c.id}" data-a="approve">${icon('check')}Approve</button><button class="btn" data-act="deal-ask" data-id="${c.id}">${icon('message')}${msgsIn(`deal:${c.id}`).length ? 'Comments' : 'Ask a question'}</button><button class="btn danger" data-act="contract" data-id="${c.id}" data-a="reject">Reject</button></div></div>`;
 }
 
 /** Checkboxes for picking artists, with an "every active artist" switch. */
@@ -2297,6 +2479,7 @@ function viewFor() {
     case 'challenges': return challengesView();
     case 'studio': return studioView();
     case 'calendar': return calendarView();
+    case 'messages': return messagesView(id);
     case 'contract': return contractDetailView(id);
     case 'roster': return rosterView();
     case 'artist': return artistView(id);
@@ -2326,6 +2509,7 @@ function render() {
     const el = $(`[data-input="${focusedKey}"]`);
     if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} }
   }
+  afterRender();
 }
 
 async function start() {
@@ -2408,6 +2592,18 @@ const ACTIONS = {
   'request-new': () => hireModal({ request: true }),
   'label-job-new': () => labelJobModal(),
   'band-new': () => bandModal(),
+  'msg-new': () => msgNewModal(),
+  'msg-filter': (el) => { S.ui.msgFilter = el.dataset.f; render(); },
+  'deal-ask': (el) => dealAskModal(el.dataset.id),
+  'msg-pick-band': (el) => {
+    const b = bands().find((x) => x.id === Number(el.dataset.id)); if (!b) return;
+    const on = !el.classList.contains('on'); el.classList.toggle('on', on);
+    for (const x of document.querySelectorAll('#msg-pick input[name=u]')) if (b.members.includes(Number(x.value))) x.checked = on;
+  },
+  'msg-delete': (el) => confirmModal('Delete this message?', 'It disappears for everyone in the conversation. This can\'t be undone.', 'Delete', 'danger', async () => {
+    await act(() => api('DELETE', `/api/messages/${el.dataset.id}`), 'Message deleted');
+    refreshAskModal();
+  }),
   'band-edit': (el) => bandModal(bands().find((b) => b.id === Number(el.dataset.id))),
   'band-delete': (el) => {
     const b = bands().find((x) => x.id === Number(el.dataset.id));
@@ -2752,6 +2948,18 @@ const FORMS = {
     if (!d.id) body.announce = !!d.announce;
     if (await act(() => (d.id ? api('PATCH', `/api/bands/${d.id}`, body) : api('POST', `/api/games/${S.gameId}/bands`, body)), d.id ? 'Band saved' : 'Band created')) closeModal();
   },
+  msg: async (d, f) => {
+    // Clear the draft first: sending reloads the page, which would put it back in the box.
+    const draft = S.ui.drafts[d.thread]; delete S.ui.drafts[d.thread];
+    const r = await act(() => api('POST', `/api/games/${S.gameId}/messages`, { thread: d.thread, body: d.body }));
+    if (r) { f.reset(); refreshAskModal(); } else if (draft != null) S.ui.drafts[d.thread] = draft;
+  },
+  'msg-bulk': async (d, f) => {
+    const userIds = d.all ? activeRoster().map((p) => p.id) : new FormData(f).getAll('u').map(Number);
+    if (!userIds.length) return toast('Pick at least one artist', 'err');
+    const r = await act(() => api('POST', `/api/games/${S.gameId}/messages/bulk`, { userIds, body: d.body }));
+    if (r) { closeModal(); toast(`Sent to ${plural(r.sent, 'artist')}`, 'ok'); }
+  },
   'remind-all': async (d) => {
     const r = await act(() => api('POST', `/api/games/${S.gameId}/reminders`, { contractIds: d.ids.split(',').map(Number), note: d.note || '' }));
     if (r) { closeModal(); toast(`${plural(r.sent.length, 'reminder')} sent${r.skipped.length ? ` · ${r.skipped.length} skipped (reminded in the last hour)` : ''}`, 'ok'); }
@@ -2934,6 +3142,7 @@ document.addEventListener('toggle', (e) => {
 }, true);
 
 document.addEventListener('input', (e) => {
+  if (e.target.dataset.draft) { S.ui.drafts[e.target.dataset.draft] = e.target.value; return; }
   if (e.target.dataset.bandSearch) {
     const q = e.target.value.trim().toLowerCase();
     for (const l of document.querySelectorAll('#band-form .band-pick label')) l.hidden = q && !l.dataset.name.includes(q);

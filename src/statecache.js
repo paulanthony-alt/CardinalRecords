@@ -84,6 +84,8 @@ async function refresh(game) {
   // Bands (groups of artists) and who's in each.
   e.bands = await db.all('SELECT * FROM bands WHERE game_id = ? ORDER BY lower(name), id', gid);
   e.bandMembers = e.bands.length ? await db.all(`SELECT * FROM band_members WHERE band_id IN (${e.bands.map(() => '?').join(',')})`, ...e.bands.map((b) => b.id)) : [];
+  // Messages: artist <-> Record Owner conversations and comments on deals (newest 3000).
+  e.messages = (await db.all('SELECT * FROM messages WHERE game_id = ? ORDER BY id DESC LIMIT 3000', gid)).reverse();
   // Calendar dates Record Owners added (small table); no-school days push due dates back.
   e.calendar = await db.all('SELECT * FROM calendar_events WHERE game_id = ? ORDER BY day, time, id', gid);
   e.noSchool = noSchoolSet(e.calendar);
